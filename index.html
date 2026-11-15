@@ -51,6 +51,18 @@
   <div class="card"><h2>DNS público (cómo ve internet esos nombres)</h2><div id="dns"></div></div>
 
   <div class="card">
+    <h2>Reporte completo del equipo (1 clic)</h2>
+    <p style="margin:0 0 10px;color:var(--muted)">El navegador no puede ver tu DNS, proxy ni rutas. Este archivo sí: descárgalo, ábrelo con doble clic en el equipo (Windows) y copia todo al portapapeles. Pégalo en el chat. Hazlo en la compu del trabajo y en la laptop.</p>
+    <button class="primary" id="dlbat">Descargar reporte.bat</button>
+    <ol>
+      <li>Haz clic en el botón. Si Edge avisa que el archivo puede ser peligroso, elige "Conservar".</li>
+      <li>Abre el archivo descargado con doble clic.</li>
+      <li>Espera a que diga "Listo" y pega con Ctrl+V en el chat.</li>
+    </ol>
+    <p style="margin:10px 0 0;color:var(--muted);font-size:13px">Solo ejecuta comandos de lectura (nslookup, ipconfig, ping, etc.). No modifica nada. El reporte incluye direcciones MAC e IP de tu equipo, sin contraseñas.</p>
+  </div>
+
+  <div class="card">
     <h2>Comandos para ver el detalle (terminal)</h2>
     <h3>Windows (PowerShell o CMD)</h3>
 <pre>nslookup rcw.resortcom.com
@@ -114,7 +126,13 @@ async function doh(name) {
   } catch (e) { return { error: true }; } finally { to.done(); }
 }
 
+let running = false;
 async function run() {
+  if (running) return;
+  running = true;
+  try { await runInner(); } finally { running = false; }
+}
+async function runInner() {
   lines.length = 0;
   ['net', 'sites', 'dns'].forEach(i => $(i).innerHTML = '');
   $('verdict').textContent = 'Escaneando…';
@@ -178,6 +196,14 @@ async function run() {
   lines.splice(2, 0, 'VEREDICTO: ' + title + ' - ' + text);
 }
 
+const BAT_LINES = ["@echo off", "chcp 65001 >nul", "setlocal", "set \"OUT=%~dp0reporte_%COMPUTERNAME%.txt\"", "echo Generando reporte, espera unos segundos...", "echo REPORTE DE RED ResortCom> \"%OUT%\"", "echo Equipo: %COMPUTERNAME%  Usuario: %USERNAME%>> \"%OUT%\"", "date /t >> \"%OUT%\"", "time /t >> \"%OUT%\"", "echo.>> \"%OUT%\"", "echo ==== 1. NSLOOKUP rcw.resortcom.com ====>> \"%OUT%\"", "nslookup rcw.resortcom.com >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 2. NSLOOKUP payment.resortcom.com ====>> \"%OUT%\"", "nslookup payment.resortcom.com >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 3. SERVIDORES DNS DEL EQUIPO ====>> \"%OUT%\"", "powershell -NoProfile -Command \"Get-DnsClientServerAddress -AddressFamily IPv4 | Where-Object {$_.ServerAddresses} | Format-Table InterfaceAlias,ServerAddresses -AutoSize | Out-String -Width 200\" >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 4. CADA DNS: resuelve rcw? ====>> \"%OUT%\"", "powershell -NoProfile -Command \"$s=(Get-DnsClientServerAddress -AddressFamily IPv4).ServerAddresses | Sort-Object -Unique; foreach($x in $s){ try{ $r=(Resolve-DnsName rcw.resortcom.com -Server $x -Type A -DnsOnly -ErrorAction Stop | Where-Object {$_.IPAddress}).IPAddress; 'DNS '+$x+' -> '+($r -join ', ') } catch { 'DNS '+$x+' -> NO resuelve' } }\" >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 5. ARCHIVO HOSTS lineas activas ====>> \"%OUT%\"", "findstr /v /b \"#\" \"%SystemRoot%\\System32\\drivers\\etc\\hosts\" >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 6. PROXY ====>> \"%OUT%\"", "netsh winhttp show proxy >> \"%OUT%\" 2>&1", "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\" /v ProxyEnable >> \"%OUT%\" 2>&1", "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\" /v ProxyServer >> \"%OUT%\" 2>&1", "reg query \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings\" /v AutoConfigURL >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 7. PING rcw.resortcom.com ====>> \"%OUT%\"", "ping -n 2 rcw.resortcom.com >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 8. PUERTO 443 rcw.resortcom.com ====>> \"%OUT%\"", "powershell -NoProfile -Command \"Test-NetConnection rcw.resortcom.com -Port 443 -WarningAction SilentlyContinue | Format-List ComputerName,RemoteAddress,TcpTestSucceeded | Out-String\" >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 9. IPCONFIG /ALL ====>> \"%OUT%\"", "ipconfig /all >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 10. RUTAS IPv4 ====>> \"%OUT%\"", "route print -4 >> \"%OUT%\" 2>&1", "echo.>> \"%OUT%\"", "echo ==== 11. TRACERT rcw.resortcom.com ====>> \"%OUT%\"", "tracert -d -h 8 -w 1000 rcw.resortcom.com >> \"%OUT%\" 2>&1", "clip < \"%OUT%\"", "echo.", "echo ====================================================", "echo Listo. El reporte se COPIO al portapapeles.", "echo Pegalo en el chat con Ctrl+V.", "echo Tambien quedo guardado en:", "echo %OUT%", "echo ====================================================", "pause"];
+$('dlbat').onclick = () => {
+  const blob = new Blob([BAT_LINES.join('\r\n') + '\r\n'], { type: 'application/octet-stream' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'reporte.bat';
+  document.body.appendChild(a); a.click(); a.remove();
+};
 $('run').onclick = run;
 $('copy').onclick = async () => {
   try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Copiado'; }
