@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Diagnóstico ResortCom</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1c2230; --muted:#667085; --line:#e3e6eb; --ok:#127a3d; --bad:#b42318; --warn:#a15c07; --accent:#2457d6; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#12151c; --card:#1b2029; --text:#e8ebf2; --muted:#98a2b3; --line:#2b3240; --ok:#4ade80; --bad:#f87171; --warn:#fbbf24; --accent:#7aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif; }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:22px; margin:0 0 4px; }
+  p.sub { color:var(--muted); margin:0 0 20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:16px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  .row { display:flex; gap:10px; align-items:baseline; padding:7px 0; border-top:1px solid var(--line); }
+  .row:first-of-type { border-top:0; }
+  .dot { flex:none; width:10px; height:10px; border-radius:50%; background:var(--muted); transform:translateY(1px); }
+  .ok .dot { background:var(--ok); } .bad .dot { background:var(--bad); } .warn .dot { background:var(--warn); }
+  .row .name { flex:1; min-width:0; }
+  .row .name small { display:block; color:var(--muted); }
+  .row .res { font-weight:600; white-space:nowrap; }
+  .ok .res { color:var(--ok); } .bad .res { color:var(--bad); } .warn .res { color:var(--warn); }
+  #verdict { font-size:16px; }
+  #verdict b { display:block; margin-bottom:4px; }
+  button { font:inherit; padding:9px 14px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-bottom:16px; }
+  pre { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px 12px; overflow-x:auto; margin:6px 0 12px; font-size:13px; }
+  h3 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:14px 0 2px; }
+  ol { padding-left:20px; margin:6px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Diagnóstico de conexión ResortCom</h1>
+  <p class="sub">Ábrelo en el navegador de cada equipo (el que funciona y el que no) y compara los resultados.</p>
+
+  <div class="actions">
+    <button class="primary" id="run">Volver a escanear</button>
+    <button id="copy">Copiar resultado</button>
+  </div>
+
+  <div class="card" id="verdictCard"><div id="verdict">Escaneando…</div></div>
+
+  <div class="card"><h2>Tu conexión</h2><div id="net"></div></div>
+  <div class="card"><h2>Sitios</h2><div id="sites"></div></div>
+  <div class="card"><h2>DNS público (cómo ve internet esos nombres)</h2><div id="dns"></div></div>
+
+  <div class="card">
+    <h2>Comandos para ver el detalle (terminal)</h2>
+    <h3>Windows (PowerShell o CMD)</h3>
+<pre>nslookup rcw.resortcom.com
+nslookup payment.resortcom.com
+ipconfig /all
+route print
+tracert -d rcw.resortcom.com</pre>
+    <h3>Mac</h3>
+<pre>nslookup rcw.resortcom.com
+scutil --dns | head -40
+ifconfig | grep "inet "
+netstat -rn | head -30</pre>
+    <h3>Cómo leerlo</h3>
+    <ol>
+      <li><b>nslookup</b> debe devolver una IP para <code>rcw.resortcom.com</code>. Si dice <i>NXDOMAIN</i> o <i>can't find</i>, ese equipo no usa el DNS de la oficina.</li>
+      <li>En <b>ipconfig /all</b> (o <b>scutil --dns</b>) mira el servidor DNS: en la oficina/VPN suele ser una IP privada (10.x, 172.16-31.x o 192.168.x). Si es 8.8.8.8, 1.1.1.1 o la IP de tu módem, no estás usando el DNS de la empresa.</li>
+      <li>Si hay VPN pero sigue sin resolver, la VPN puede estar en modo "solo tráfico de la empresa" (split tunnel) sin DNS interno. Eso lo arregla IT.</li>
+    </ol>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const lines = [];
+
+function row(el, state, name, detail, res) {
+  const d = document.createElement('div');
+  d.className = 'row ' + state;
+  d.innerHTML = '<span class="dot"></span><span class="name"></span><span class="res"></span>';
+  d.querySelector('.name').textContent = name;
+  if (detail) { const s = document.createElement('small'); s.textContent = detail; d.querySelector('.name').appendChild(s); }
+  d.querySelector('.res').textContent = res;
+  el.appendChild(d);
+  lines.push(`[${state.toUpperCase()}] ${name}: ${res}${detail ? ' (' + detail + ')' : ''}`);
+}
+
+function withTimeout(ms) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  return { signal: c.signal, done: () => clearTimeout(t) };
+}
+
+// Si el servidor responde (cualquier código) fetch no-cors resuelve; si falla el DNS, TLS o la conexión, rechaza.
+async function reach(url, ms = 8000) {
+  const to = withTimeout(ms), t0 = performance.now();
+  try {
+    await fetch(url, { mode: 'no-cors', cache: 'no-store', signal: to.signal });
+    return { ok: true, ms: Math.round(performance.now() - t0) };
+  } catch (e) {
+    return { ok: false, ms: Math.round(performance.now() - t0), timeout: e.name === 'AbortError' };
+  } finally { to.done(); }
+}
+
+async function doh(name) {
+  const to = withTimeout(8000);
+  try {
+    const r = await fetch(`https://dns.google/resolve?name=${name}&type=A`, { signal: to.signal });
+    const j = await r.json();
+    const ips = (j.Answer || []).filter(a => a.type === 1).map(a => a.data);
+    return { status: j.Status, ips };
+  } catch (e) { return { error: true }; } finally { to.done(); }
+}
+
+async function run() {
+  lines.length = 0;
+  ['net', 'sites', 'dns'].forEach(i => $(i).innerHTML = '');
+  $('verdict').textContent = 'Escaneando…';
+  lines.push('Diagnóstico ResortCom - ' + new Date().toLocaleString());
+  lines.push('Navegador: ' + navigator.userAgent);
+
+  // 1) Conexión
+  let internet = false;
+  try {
+    const to = withTimeout(8000);
+    const j = await (await fetch('https://ipwho.is/', { signal: to.signal })).json();
+    to.done();
+    internet = true;
+    row($('net'), 'ok', 'IP pública', null, j.ip || '?');
+    row($('net'), 'ok', 'Proveedor / organización', null, (j.connection && (j.connection.org || j.connection.isp)) || '?');
+    row($('net'), 'ok', 'Ubicación aproximada', null, [j.city, j.country].filter(Boolean).join(', ') || '?');
+  } catch (e) {
+    row($('net'), 'bad', 'Internet', 'no se pudo consultar la IP pública', 'sin datos');
+  }
+  row($('net'), navigator.onLine ? 'ok' : 'bad', 'Navegador dice', null, navigator.onLine ? 'en línea' : 'sin conexión');
+
+  // 2) Sitios (resolución y conexión usando el DNS/red de ESTE equipo)
+  const targets = [
+    ['Internet general (google.com)', ['https://www.google.com/generate_204']],
+    ['payment.resortcom.com (portal público)', ['https://payment.resortcom.com/Home/Login']],
+    ['rcw.resortcom.com (dashboard interno)', ['https://rcw.resortcom.com/Dashboard', 'http://rcw.resortcom.com/Dashboard']],
+  ];
+  const res = {};
+  for (const [name, urls] of targets) {
+    let best = null;
+    for (const u of urls) { best = await reach(u); if (best.ok) break; }
+    res[name] = best;
+    const detail = best.ok ? `respondió en ${best.ms} ms` : (best.timeout ? 'tardó demasiado (firewall o sin ruta)' : 'no se pudo conectar: DNS no resuelve, bloqueado o certificado no confiable');
+    row($('sites'), best.ok ? 'ok' : 'bad', name, detail, best.ok ? 'alcanzable' : 'NO alcanzable');
+  }
+
+  // 3) DNS público para comparar
+  for (const h of ['payment.resortcom.com', 'rcw.resortcom.com']) {
+    const d = await doh(h);
+    if (d.error) row($('dns'), 'warn', h, null, 'no se pudo consultar');
+    else if (d.status === 3) row($('dns'), 'warn', h, 'no existe en el DNS público: es nombre interno', 'NXDOMAIN');
+    else row($('dns'), 'ok', h, null, d.ips.join(', ') || 'sin IP');
+  }
+
+  // 4) Veredicto
+  const g = res[targets[0][0]].ok, p = res[targets[1][0]].ok, r = res[targets[2][0]].ok;
+  let title, text, cls;
+  if (r) { cls = 'ok'; title = 'Este equipo SÍ ve la red interna';
+    text = 'rcw.resortcom.com responde. Aquí debería funcionar el dashboard y el script (run.bat / run.sh).'; }
+  else if (g && p) { cls = 'warn'; title = 'Hay internet, pero NO ves la red interna';
+    text = 'Falta conectarte a la VPN de la empresa o estar en la red de la oficina. Si ya estás en VPN, el DNS de la VPN no se está usando: pídele a IT que habiliten el DNS interno para rcw.resortcom.com.'; }
+  else if (g && !p) { cls = 'bad'; title = 'Internet sí, pero payment.resortcom.com no';
+    text = 'Algo bloquea el portal (firewall, proxy o filtro de contenido) o hay un problema temporal del sitio.'; }
+  else { cls = 'bad'; title = 'Casi no hay salida a internet';
+    text = 'Revisa wifi/cable, proxy o firewall del equipo.'; }
+  $('verdict').innerHTML = '';
+  const b = document.createElement('b'); b.textContent = title;
+  const s = document.createElement('span'); s.textContent = text;
+  $('verdict').append(b, s);
+  $('verdictCard').style.borderColor = `var(--${cls === 'ok' ? 'ok' : cls === 'warn' ? 'warn' : 'bad'})`;
+  lines.splice(2, 0, 'VEREDICTO: ' + title + ' - ' + text);
+}
+
+$('run').onclick = run;
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(lines.join('\n')); $('copy').textContent = 'Copiado'; }
+  catch (e) { prompt('Copia este texto:', lines.join('\n')); }
+  setTimeout(() => $('copy').textContent = 'Copiar resultado', 1500);
+};
+run();
+</script>
+</body>
+</html>
